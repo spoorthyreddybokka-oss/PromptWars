@@ -1,0 +1,6 @@
+{
+  "name": "FindIt AI",
+  "description": "University campus and library lost-and-found platform with live Gemini AI photo tagging and cross-item matching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
