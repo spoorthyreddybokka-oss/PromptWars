@@ -8,6 +8,7 @@ import {
   type ItemCategory,
   type ItemType,
   type SpecimenKind,
+  type UserProfile,
 } from '../types';
 import {
   analyzeItemPhoto,
@@ -18,6 +19,7 @@ import { ItemMedia } from './ItemMedia';
 
 interface ReportItemFormProps {
   mode: ItemType;
+  currentUser: UserProfile | null;
   onSubmitItem: (newItem: Omit<CatalogItem, 'id' | 'accessionCode' | 'status'>) => Promise<void>;
   onNavigate: (view: ActiveView) => void;
 }
@@ -43,7 +45,12 @@ function inferSpecimenKind(category: ItemCategory, title: string): SpecimenKind 
   return 'generic';
 }
 
-export function ReportItemForm({ mode, onSubmitItem, onNavigate }: ReportItemFormProps) {
+export function ReportItemForm({
+  mode,
+  currentUser,
+  onSubmitItem,
+  onNavigate,
+}: ReportItemFormProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -52,12 +59,14 @@ export function ReportItemForm({ mode, onSubmitItem, onNavigate }: ReportItemFor
   const [category, setCategory] = useState<ItemCategory>('Electronics');
   const [description, setDescription] = useState('');
   const [dateTime, setDateTime] = useState(getDefaultLocalDateTime);
-  const [campusZone, setCampusZone] = useState<string>(CAMPUS_ZONES[0]);
+  const [campusZone, setCampusZone] = useState<string>(
+    currentUser?.campusZone || CAMPUS_ZONES[0]
+  );
   const [locationDetail, setLocationDetail] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [distinctiveFeature, setDistinctiveFeature] = useState('');
-  const [contactName, setContactName] = useState('');
-  const [contactInfo, setContactInfo] = useState('');
+  const [contactName, setContactName] = useState(currentUser?.fullName ?? '');
+  const [contactInfo, setContactInfo] = useState(currentUser?.email ?? '');
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [aiAnalyzed, setAiAnalyzed] = useState(false);
@@ -591,7 +600,7 @@ export function ReportItemForm({ mode, onSubmitItem, onNavigate }: ReportItemFor
                 weights spatial proximity and chronological overlap.
               </p>
               <p>
-                3. After submission, FindIt AI automatically compares your entry against all open{' '}
+                3. After submission, Lost and Find automatically compares your entry against all open{' '}
                 {isLost ? 'Found' : 'Lost'} records.
               </p>
             </div>

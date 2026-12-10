@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type Request } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,12 +8,20 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { ServerCatalogItem, ServerItemMatch } from './server/seedData.ts';
 import {
   UPLOADS_DIR,
+  createSession,
   generateNextAccessionCode,
+  hashPassword,
   isDatabaseModified,
   loadDatabase,
   resetDatabase,
+  resolveSessionUser,
+  revokeSession,
   saveDatabase,
   saveUploadedDataUrl,
+  toPublicUser,
+  verifyPassword,
+  type ServerUserRecord,
+  type UserRole,
 } from './server/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -36,6 +45,15 @@ const ALLOWED_SPECIMENS: ServerCatalogItem['specimenKind'][] = [
   'calculator',
   'generic',
 ];
+
+const ALLOWED_ROLES: UserRole[] = [
+  'Student',
+  'Faculty',
+  'Library Staff',
+  'Campus Security',
+];
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -95,6 +113,17 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 function sanitizeString(value: unknown, maxLen = 500): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLen);
+}
+
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  const match = /^Bearer\s+([A-Za-z0-9_-]{32,128})$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+function getAuthenticatedUser(req: Request): ServerUserRecord | null {
+  return resolveSessionUser(extractBearerToken(req));
 }
 
 async function runGeminiMatchingForState(
@@ -250,10 +279,205 @@ async function startServer() {
       ok: true,
       itemCount: db.items.length,
       matchCount: db.matches.length,
+      userCount: db.users.length,
     });
   });
 
-  // Full catalog + match state for instant client hydration
+  // ---------------------------------------------------------------------------
+  // Authentication & User Profile Routes
+  // ---------------------------------------------------------------------------
+
+  app.post('/api/auth/register', (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const fullName = sanitizeString(body.fullName, 100);
+    const email = sanitizeString(body.email, 140).toLowerCase();
+    const password = typeof body.password === 'string' ? body.password : '';
+    const rawRole = sanitizeString(body.role, 40) as UserRole;
+    const role: UserRole = ALLOWED_ROLES.includes(rawRole) ? rawRole : 'Student';
+    const department = sanitizeString(body.department, 100);
+    const campusZone = sanitizeString(body.campusZone, 120) || 'Main Science Library';
+
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      return;
+    }
+    if (!EMAIL_PATTERN.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid campus email address.' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const db = loadDatabase();
+    if (db.users.some((u) => u.email.toLowerCase() === email)) {
+      res.status(409).json({
+        error: 'An account with this email already exists. Please sign in instead.',
+      });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const newUser: ServerUserRecord = {
+      id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+      fullName,
+      email,
+      role,
+      department,
+      campusZone,
+      phone: '',
+      bio: '',
+      avatarUrl: null,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: new Date().toISOString(),
+    };
+
+    saveDatabase({
+      items: db.items,
+      matches: db.matches,
+      users: [...db.users, newUser],
+    });
+
+    const token = createSession(newUser.id);
+    res.status(201).json({
+      token,
+      user: toPublicUser(newUser),
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const email = sanitizeString(body.email, 140).toLowerCase();
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Please enter both your email and password.' });
+      return;
+    }
+
+    const db = loadDatabase();
+    const user = db.users.find((u) => u.email.toLowerCase() === email);
+    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const token = createSession(user.id);
+    res.json({
+      token,
+      user: toPublicUser(user),
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    revokeSession(extractBearerToken(req));
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json({ user: toPublicUser(user) });
+  });
+
+  app.patch('/api/profile', (req, res) => {
+    try {
+      const authUser = getAuthenticatedUser(req);
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in to update your profile.' });
+        return;
+      }
+
+      const body = req.body as Record<string, unknown>;
+      const fullName = sanitizeString(body.fullName, 100);
+      if (fullName.length < 2) {
+        res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+        return;
+      }
+
+      const rawRole = sanitizeString(body.role, 40) as UserRole;
+      const role: UserRole = ALLOWED_ROLES.includes(rawRole) ? rawRole : authUser.role;
+      const department = sanitizeString(body.department, 100);
+      const campusZone = sanitizeString(body.campusZone, 120) || authUser.campusZone;
+      const phone = sanitizeString(body.phone, 40);
+      const bio = sanitizeString(body.bio, 400);
+
+      let nextAvatarUrl = authUser.avatarUrl;
+      if (body.removeAvatar === true) {
+        nextAvatarUrl = null;
+      } else if (typeof body.avatarDataUrl === 'string' && body.avatarDataUrl.trim()) {
+        nextAvatarUrl = saveUploadedDataUrl(body.avatarDataUrl, 'avatar');
+      }
+
+      const db = loadDatabase();
+      const updatedUser: ServerUserRecord = {
+        ...authUser,
+        fullName,
+        role,
+        department,
+        campusZone,
+        phone,
+        bio,
+        avatarUrl: nextAvatarUrl,
+      };
+
+      saveDatabase({
+        items: db.items,
+        matches: db.matches,
+        users: db.users.map((u) => (u.id === authUser.id ? updatedUser : u)),
+      });
+
+      res.json({ user: toPublicUser(updatedUser) });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to update profile.',
+      });
+    }
+  });
+
+  app.patch('/api/profile/password', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      res.status(401).json({ error: 'Please sign in to update your password.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!verifyPassword(currentPassword, authUser.passwordSalt, authUser.passwordHash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(newPassword);
+    const db = loadDatabase();
+    saveDatabase({
+      items: db.items,
+      matches: db.matches,
+      users: db.users.map((u) =>
+        u.id === authUser.id ? { ...u, passwordSalt: salt, passwordHash: hash } : u
+      ),
+    });
+
+    res.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Catalog & Matches Routes
+  // ---------------------------------------------------------------------------
+
   app.get('/api/state', (_req, res) => {
     const db = loadDatabase();
     res.json({
@@ -263,7 +487,6 @@ async function startServer() {
     });
   });
 
-  // List items with optional search/filter query params
   app.get('/api/items', (req, res) => {
     const db = loadDatabase();
     const status = typeof req.query.status === 'string' ? req.query.status : 'all';
@@ -293,9 +516,9 @@ async function startServer() {
     res.json({ items: filtered });
   });
 
-  // Create a new Lost or Found item
   app.post('/api/items', (req, res) => {
     try {
+      const authUser = getAuthenticatedUser(req);
       const body = req.body as Record<string, unknown>;
       const type = body.type === 'found' ? 'found' : body.type === 'lost' ? 'lost' : null;
       if (!type) {
@@ -321,7 +544,8 @@ async function startServer() {
       const specimenKind = ALLOWED_SPECIMENS.includes(rawSpecimen) ? rawSpecimen : 'generic';
 
       const savedPhotoUrl = saveUploadedDataUrl(
-        typeof body.photoUrl === 'string' ? body.photoUrl : null
+        typeof body.photoUrl === 'string' ? body.photoUrl : null,
+        'item'
       );
 
       const tags = Array.isArray(body.tags)
@@ -348,8 +572,11 @@ async function startServer() {
         distinctiveFeature: sanitizeString(body.distinctiveFeature, 200) || undefined,
         contactName:
           sanitizeString(body.contactName, 100) ||
+          authUser?.fullName ||
           (type === 'lost' ? 'Campus Student' : 'Campus Desk Staff'),
-        contactInfo: sanitizeString(body.contactInfo, 140) || 'desk@campus.edu',
+        contactInfo:
+          sanitizeString(body.contactInfo, 140) || authUser?.email || 'desk@campus.edu',
+        ownerUserId: authUser?.id,
         aiAnalyzed: Boolean(body.aiAnalyzed),
         isMock: false,
       };
@@ -357,6 +584,7 @@ async function startServer() {
       const nextState = saveDatabase({
         items: [created, ...db.items],
         matches: db.matches,
+        users: db.users,
       });
 
       res.status(201).json({
@@ -372,7 +600,6 @@ async function startServer() {
     }
   });
 
-  // Delete a catalog item
   app.delete('/api/items/:id', (req, res) => {
     const id = req.params.id;
     const db = loadDatabase();
@@ -382,9 +609,18 @@ async function startServer() {
       return;
     }
 
+    if (target.ownerUserId) {
+      const authUser = getAuthenticatedUser(req);
+      if (!authUser || authUser.id !== target.ownerUserId) {
+        res.status(403).json({ error: 'Only the report owner can delete this item.' });
+        return;
+      }
+    }
+
     const nextState = saveDatabase({
       items: db.items.filter((i) => i.id !== id),
       matches: db.matches.filter((m) => m.lostItemId !== id && m.foundItemId !== id),
+      users: db.users,
     });
 
     res.json({
@@ -394,7 +630,6 @@ async function startServer() {
     });
   });
 
-  // Toggle reunited status on an item
   app.post('/api/items/:id/toggle-reunited', (req, res) => {
     const id = req.params.id;
     const db = loadDatabase();
@@ -411,6 +646,7 @@ async function startServer() {
           : item
       ),
       matches: db.matches,
+      users: db.users,
     });
 
     res.json({
@@ -420,13 +656,11 @@ async function startServer() {
     });
   });
 
-  // List matches
   app.get('/api/matches', (_req, res) => {
     const db = loadDatabase();
     res.json({ matches: db.matches });
   });
 
-  // Confirm a match & mark both items reunited
   app.post('/api/matches/:id/confirm', (req, res) => {
     const matchId = req.params.id;
     const db = loadDatabase();
@@ -459,7 +693,11 @@ async function startServer() {
         return true;
       });
 
-    const nextState = saveDatabase({ items: nextItems, matches: nextMatches });
+    const nextState = saveDatabase({
+      items: nextItems,
+      matches: nextMatches,
+      users: db.users,
+    });
     res.json({
       items: nextState.items,
       matches: nextState.matches,
@@ -467,7 +705,6 @@ async function startServer() {
     });
   });
 
-  // Dismiss a match pair
   app.post('/api/matches/:id/dismiss', (req, res) => {
     const matchId = req.params.id;
     const db = loadDatabase();
@@ -483,6 +720,7 @@ async function startServer() {
           ? { ...m, status: 'dismissed', updatedAt: new Date().toISOString() }
           : m
       ),
+      users: db.users,
     });
 
     res.json({
@@ -492,7 +730,6 @@ async function startServer() {
     });
   });
 
-  // Restore a dismissed match pair to pending review
   app.post('/api/matches/:id/restore', (req, res) => {
     const matchId = req.params.id;
     const db = loadDatabase();
@@ -508,6 +745,7 @@ async function startServer() {
           ? { ...m, status: 'pending', updatedAt: new Date().toISOString() }
           : m
       ),
+      users: db.users,
     });
 
     res.json({
@@ -517,7 +755,6 @@ async function startServer() {
     });
   });
 
-  // Reset seeded campus demo dataset
   app.post('/api/reset-demo', (_req, res) => {
     const fresh = resetDatabase();
     res.json({
@@ -527,7 +764,10 @@ async function startServer() {
     });
   });
 
-  // Live Gemini AI photo tagging
+  // ---------------------------------------------------------------------------
+  // Live Gemini AI Routes
+  // ---------------------------------------------------------------------------
+
   app.post('/api/ai/analyze-photo', async (req, res) => {
     try {
       const { imageDataUrl, reportType } = req.body as {
@@ -637,7 +877,6 @@ async function startServer() {
     }
   });
 
-  // Live Gemini AI cross-item matching persisted to server store
   app.post('/api/ai/match-items', async (_req, res) => {
     try {
       const db = loadDatabase();
@@ -645,6 +884,7 @@ async function startServer() {
       const nextState = saveDatabase({
         items: db.items,
         matches: nextMatches,
+        users: db.users,
       });
 
       res.json({
@@ -679,11 +919,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`FindIt AI server running on http://localhost:${PORT}`);
+    console.log(`Lost and Find server running on http://localhost:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start FindIt AI server:', err);
+  console.error('Failed to start Lost and Find server:', err);
   process.exit(1);
 });

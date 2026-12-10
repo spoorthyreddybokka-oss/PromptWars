@@ -1,22 +1,31 @@
 import { useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import type { ActiveView } from '../types';
+import type { ActiveView, UserProfile } from '../types';
 
 interface TopBarProps {
   activeView: ActiveView;
   onNavigate: (view: ActiveView) => void;
   pendingMatchCount: number;
+  currentUser: UserProfile | null;
 }
 
-const NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
-  { id: 'dashboard', label: 'Dashboard' },
-  { id: 'matches', label: 'Matches' },
-  { id: 'report-lost', label: 'Report Lost' },
-  { id: 'report-found', label: 'Report Found' },
-];
-
-export function TopBar({ activeView, onNavigate, pendingMatchCount }: TopBarProps) {
+export function TopBar({
+  activeView,
+  onNavigate,
+  pendingMatchCount,
+  currentUser,
+}: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const navItems: Array<{ id: ActiveView; label: string }> = [
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'matches', label: 'Matches' },
+    { id: 'report-lost', label: 'Report Lost' },
+    { id: 'report-found', label: 'Report Found' },
+    currentUser
+      ? { id: 'profile', label: 'Profile' }
+      : { id: 'login', label: 'Sign In' },
+  ];
 
   const handleSelect = (view: ActiveView) => {
     onNavigate(view);
@@ -37,15 +46,15 @@ export function TopBar({ activeView, onNavigate, pendingMatchCount }: TopBarProp
           onClick={() => handleSelect('dashboard')}
           className="cursor-pointer font-serif text-xl font-semibold tracking-tight text-[#1C1917] transition-colors hover:text-[#B45309] whitespace-nowrap shrink-0"
         >
-          FindIt AI
+          Lost and Find
         </button>
 
-        {/* Zone 2: Clean single-line text navigation links */}
+        {/* Zone 2: 5 concise single-line text navigation links */}
         <nav
           aria-label="Primary navigation"
           className="hidden md:flex items-center gap-7"
         >
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const isActive = activeView === item.id;
             return (
               <button
@@ -100,7 +109,7 @@ export function TopBar({ activeView, onNavigate, pendingMatchCount }: TopBarProp
       {mobileMenuOpen && (
         <div className="border-t border-[#E5E1D8] bg-[#FAF9F6] px-4 py-3 md:hidden">
           <nav className="flex flex-col gap-1" aria-label="Mobile navigation">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const isActive = activeView === item.id;
               return (
                 <button

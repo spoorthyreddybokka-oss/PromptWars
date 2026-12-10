@@ -1,9 +1,32 @@
-import type { CatalogItem, ItemMatch, ItemType, PhotoAnalysisResult } from '../types';
+import type {
+  CatalogItem,
+  ItemMatch,
+  ItemType,
+  PhotoAnalysisResult,
+  UserProfile,
+  UserRole,
+} from '../types';
 
 export interface AppServerState {
   items: CatalogItem[];
   matches: ItemMatch[];
   isModified: boolean;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: UserProfile;
+}
+
+function buildAuthHeaders(authToken: string | null, withJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (withJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  return headers;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -43,23 +66,99 @@ export async function resizeImageToDataUrl(file: File, maxDimension = 1024): Pro
   });
 }
 
+// Authentication & Profile APIs (Bearer token kept strictly in JS/React memory)
+
+export async function registerUserAccount(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  department: string;
+  campusZone: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/register', {
+    method: 'POST',
+    headers: buildAuthHeaders(null, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function loginUserAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/login', {
+    method: 'POST',
+    headers: buildAuthHeaders(null, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function logoutUserAccount(authToken: string | null): Promise<void> {
+  await requestJson<{ ok: boolean }>('/api/auth/logout', {
+    method: 'POST',
+    headers: buildAuthHeaders(authToken),
+  });
+}
+
+export async function updateUserProfile(
+  authToken: string,
+  payload: {
+    fullName: string;
+    role: UserRole;
+    department: string;
+    campusZone: string;
+    phone: string;
+    bio: string;
+    avatarDataUrl?: string | null;
+    removeAvatar?: boolean;
+  }
+): Promise<{ user: UserProfile }> {
+  return requestJson<{ user: UserProfile }>('/api/profile', {
+    method: 'PATCH',
+    headers: buildAuthHeaders(authToken, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateUserPassword(
+  authToken: string,
+  payload: {
+    currentPassword: string;
+    newPassword: string;
+  }
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/api/profile/password', {
+    method: 'PATCH',
+    headers: buildAuthHeaders(authToken, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+// Catalog & Matches APIs
+
 export async function fetchServerState(): Promise<AppServerState> {
   return requestJson<AppServerState>('/api/state');
 }
 
 export async function createCatalogItem(
-  payload: Omit<CatalogItem, 'id' | 'accessionCode' | 'status'>
+  payload: Omit<CatalogItem, 'id' | 'accessionCode' | 'status'>,
+  authToken: string | null = null
 ): Promise<AppServerState & { item: CatalogItem }> {
   return requestJson<AppServerState & { item: CatalogItem }>('/api/items', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders(authToken, true),
     body: JSON.stringify(payload),
   });
 }
 
-export async function deleteCatalogItem(itemId: string): Promise<AppServerState> {
+export async function deleteCatalogItem(
+  itemId: string,
+  authToken: string | null = null
+): Promise<AppServerState> {
   return requestJson<AppServerState>(`/api/items/${encodeURIComponent(itemId)}`, {
     method: 'DELETE',
+    headers: buildAuthHeaders(authToken),
   });
 }
 
@@ -123,5 +222,14 @@ export function formatCampusDateTime(isoLike: string): string {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+  }).format(date);
+}
+
+export function formatMemberSince(isoLike: string): string {
+  const date = new Date(isoLike);
+  if (Number.isNaN(date.getTime())) return 'Recent member';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    year: 'numeric',
   }).format(date);
 }

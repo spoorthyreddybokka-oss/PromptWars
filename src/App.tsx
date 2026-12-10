@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUpRight, CheckCircle2, X } from 'lucide-react';
 import { INITIAL_MOCK_ITEMS, INITIAL_MOCK_MATCHES } from './data/mockItems';
-import type { ActiveView, CatalogItem, ItemMatch } from './types';
+import type { ActiveView, CatalogItem, ItemMatch, UserProfile } from './types';
 import {
   confirmMatchPair,
   createCatalogItem,
   deleteCatalogItem,
   dismissMatchPair,
   fetchServerState,
+  logoutUserAccount,
   resetDemoCatalog,
   restoreMatchPair,
   runLiveItemMatching,
@@ -19,6 +20,8 @@ import { DashboardView } from './components/DashboardView';
 import { ReportItemForm } from './components/ReportItemForm';
 import { MatchesView } from './components/MatchesView';
 import { ItemDetailDrawer } from './components/ItemDetailDrawer';
+import { LoginView } from './components/LoginView';
+import { ProfileView } from './components/ProfileView';
 
 interface ToastState {
   message: string;
@@ -31,6 +34,8 @@ const VIEW_TO_PATH: Record<ActiveView, string> = {
   matches: '/matches',
   'report-lost': '/report/lost',
   'report-found': '/report/found',
+  login: '/login',
+  profile: '/profile',
 };
 
 function pathToView(pathname: string): ActiveView {
@@ -38,6 +43,8 @@ function pathToView(pathname: string): ActiveView {
   if (clean === '/matches') return 'matches';
   if (clean === '/report/lost') return 'report-lost';
   if (clean === '/report/found') return 'report-found';
+  if (clean === '/login') return 'login';
+  if (clean === '/profile') return 'profile';
   return 'dashboard';
 }
 
@@ -45,6 +52,11 @@ export default function App() {
   const [items, setItems] = useState<CatalogItem[]>(INITIAL_MOCK_ITEMS);
   const [matches, setMatches] = useState<ItemMatch[]>(INITIAL_MOCK_MATCHES);
   const [isModified, setIsModified] = useState(false);
+
+  // Session Bearer token and user profile kept strictly in React memory
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+
   const [activeView, setActiveView] = useState<ActiveView>(() =>
     pathToView(window.location.pathname)
   );
@@ -71,7 +83,7 @@ export default function App() {
     };
   }, []);
 
-  // Support browser back/forward navigation across /, /matches, /report/lost, /report/found
+  // Support browser back/forward navigation across all SPA paths
   useEffect(() => {
     const handlePopState = () => {
       setActiveView(pathToView(window.location.pathname));
@@ -124,6 +136,30 @@ export default function App() {
     ).length;
   }, [items, matches]);
 
+  const handleAuthSuccess = (token: string, user: UserProfile, isNewAccount: boolean) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    handleNavigate('profile');
+    setToast({
+      message: isNewAccount
+        ? `Welcome to Lost and Find, ${user.fullName}. Your campus profile is ready.`
+        : `Signed in as ${user.fullName}.`,
+    });
+  };
+
+  const handleLogout = async () => {
+    const tokenToRevoke = authToken;
+    setAuthToken(null);
+    setCurrentUser(null);
+    handleNavigate('dashboard');
+    try {
+      await logoutUserAccount(tokenToRevoke);
+    } catch {
+      // Session already cleared locally
+    }
+    setToast({ message: 'You have been signed out.' });
+  };
+
   const handleRunAiScan = async (silentToast = false): Promise<ItemMatch[] | null> => {
     setIsScanningMatches(true);
     setScanError(null);
@@ -153,7 +189,7 @@ export default function App() {
   const handleSubmitItem = async (
     payload: Omit<CatalogItem, 'id' | 'accessionCode' | 'status'>
   ) => {
-    const saved = await createCatalogItem(payload);
+    const saved = await createCatalogItem(payload, authToken);
     applyServerState(saved);
 
     const updatedMatches = await handleRunAiScan(true);
@@ -242,7 +278,7 @@ export default function App() {
 
   const handleDeleteItem = async (itemId: string) => {
     try {
-      const updated = await deleteCatalogItem(itemId);
+      const updated = await deleteCatalogItem(itemId, authToken);
       applyServerState(updated);
       setSelectedItemId(null);
       setToast({ message: 'Report removed from the campus catalog.' });
@@ -273,6 +309,7 @@ export default function App() {
         activeView={activeView}
         onNavigate={handleNavigate}
         pendingMatchCount={pendingMatchCount}
+        currentUser={currentUser}
       />
 
       <main className="mx-auto w-full max-w-[1240px] flex-1 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
@@ -322,8 +359,9 @@ export default function App() {
 
             {activeView === 'report-lost' && (
               <ReportItemForm
-                key="report-lost-form"
+                key={`report-lost-form-${currentUser?.id ?? 'guest'}`}
                 mode="lost"
+                currentUser={currentUser}
                 onSubmitItem={handleSubmitItem}
                 onNavigate={handleNavigate}
               />
@@ -331,9 +369,32 @@ export default function App() {
 
             {activeView === 'report-found' && (
               <ReportItemForm
-                key="report-found-form"
+                key={`report-found-form-${currentUser?.id ?? 'guest'}`}
                 mode="found"
+                currentUser={currentUser}
                 onSubmitItem={handleSubmitItem}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeView === 'login' && (
+              <LoginView
+                onAuthSuccess={handleAuthSuccess}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeView === 'profile' && (
+              <ProfileView
+                user={currentUser}
+                authToken={authToken}
+                items={items}
+                matches={matches}
+                onProfileUpdated={(updated) => setCurrentUser(updated)}
+                onLogout={() => {
+                  void handleLogout();
+                }}
+                onSelectItem={(item) => setSelectedItemId(item.id)}
                 onNavigate={handleNavigate}
               />
             )}
@@ -343,7 +404,7 @@ export default function App() {
 
       <footer className="mt-12 border-t border-[#E5E1D8] bg-[#FAF9F6]">
         <div className="mx-auto flex max-w-[1240px] flex-col gap-3 px-4 py-6 text-xs text-[#6B655D] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-          <p>FindIt AI · University Campus &amp; Library Lost-and-Found Registry</p>
+          <p>Lost and Find · University Campus &amp; Library Lost-and-Found Registry</p>
           <div className="flex flex-wrap items-center gap-5">
             <button
               type="button"
@@ -372,6 +433,13 @@ export default function App() {
               className="cursor-pointer transition-colors hover:text-[#1C1917]"
             >
               Report Found
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate(currentUser ? 'profile' : 'login')}
+              className="cursor-pointer transition-colors hover:text-[#1C1917]"
+            >
+              {currentUser ? 'Profile' : 'Sign In'}
             </button>
           </div>
         </div>

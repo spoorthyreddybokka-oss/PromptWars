@@ -19,6 +19,21 @@ export type SpecimenKind =
   | 'calculator'
   | 'generic';
 
+export type UserRole = 'Student' | 'Faculty' | 'Library Staff' | 'Campus Security';
+
+export interface UserProfile {
+  id: string;
+  fullName: string;
+  email: string;
+  role: UserRole;
+  department: string;
+  campusZone: string;
+  phone: string;
+  bio: string;
+  avatarUrl: string | null;
+  createdAt: string;
+}
+
 export interface CatalogItem {
   id: string;
   accessionCode: string;
@@ -36,6 +51,7 @@ export interface CatalogItem {
   distinctiveFeature?: string;
   contactName: string;
   contactInfo: string;
+  ownerUserId?: string;
   aiAnalyzed?: boolean;
   isMock?: boolean;
 }
@@ -57,7 +73,13 @@ export interface ItemMatch {
   updatedAt: string;
 }
 
-export type ActiveView = 'dashboard' | 'matches' | 'report-lost' | 'report-found';
+export type ActiveView =
+  | 'dashboard'
+  | 'matches'
+  | 'report-lost'
+  | 'report-found'
+  | 'login'
+  | 'profile';
 
 export interface PhotoAnalysisResult {
   title: string;
@@ -85,4 +107,11 @@ export const CAMPUS_ZONES: string[] = [
   'Mathematics Building',
   'Central Reading Room',
   'Arts & Design Pavilion',
+];
+
+export const USER_ROLES: UserRole[] = [
+  'Student',
+  'Faculty',
+  'Library Staff',
+  'Campus Security',
 ];

@@ -28,6 +28,7 @@ export interface ServerCatalogItem {
   distinctiveFeature?: string;
   contactName: string;
   contactInfo: string;
+  ownerUserId?: string;
   aiAnalyzed?: boolean;
   isMock?: boolean;
 }
